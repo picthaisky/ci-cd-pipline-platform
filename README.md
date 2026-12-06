@@ -46,9 +46,9 @@ Jenkins Declarative Pipeline (Custom LTS Image: docker-cli + jq + curl + trivy)
    ```powershell
    .\platform\networks\create-networks.ps1
    ```
-2. เตรียม config ของ Harbor บนเครื่อง host (`prepare-harbor.sh`) แล้ว Deploy Stack รวม **`Jenkins + Harbor`** บน Portainer CE (`Stacks -> Add stack -> Repository`):
-   - **Compose path:** `platform/docker-compose.ci-cd.yml` (อ่านค่าเริ่มต้น non-secret จาก [platform/stack.env](platform/stack.env))
-   - **Environment variables (Advanced mode):** ใส่ Secret ตาม [platform/portainer-secrets.env.example](platform/portainer-secrets.env.example)
+2. Deploy Stack รวม **`Jenkins + Harbor`** บน Portainer CE (`Stacks -> Add stack -> Repository`) ในคลิกเดียว (มี `harbor-prepare` init-container ให้ในตัว ไม่ต้อง SSH เตรียม config):
+   - **Compose path:** `platform/docker-compose.ci-cd.yml`
+   - **Environment variables:** สร้าง `platform/stack.env` (gitignored) จาก [platform/stack.env.example](platform/stack.env.example) แล้วอัปโหลดเข้า Portainer CE ด้วยปุ่ม **`Load variables from .env file`**
    - หรือรันเฉพาะ Jenkins ด้วย `docker compose --env-file .env -f platform\jenkins\docker-compose.yml up -d --build` แล้วตรวจด้วย `.\platform\scripts\preflight-check.ps1`
 3. อัปเดตค่า `HARBOR_HOST` / Portainer Stack IDs ใน [sample-app/Jenkinsfile](sample-app/Jenkinsfile), push ขึ้น GitHub แล้วรัน Job บน Jenkins (ดูรายละเอียดใน [docs/setup-guide.md](docs/setup-guide.md))
 4. นำไปใช้กับโปรเจกต์อื่นด้วย [templates/init-basic-project.ps1](templates/init-basic-project.ps1)

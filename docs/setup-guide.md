@@ -23,33 +23,26 @@ chmod +x platform/networks/create-networks.sh platform/scripts/preflight-check.s
 
 ---
 
-## ขั้นตอนที่ 2: เตรียม Harbor Config และ Deploy Stack รวม (`Jenkins + Harbor`) บน Portainer CE
+## ขั้นตอนที่ 2: Deploy Stack รวม (`Jenkins + Harbor`) บน Portainer CE ในคลิกเดียว
 
-สามารถรันแบบ **แยก Stack** (Jenkins อย่างเดียว) หรือ **รวม Jenkins + Harbor ใน Stack เดียวกัน** ผ่าน Portainer CE `Repository` ได้:
+[platform/docker-compose.ci-cd.yml](../platform/docker-compose.ci-cd.yml) มี `harbor-prepare` init-container ให้อยู่แล้ว จึง **ไม่ต้อง SSH ไปเตรียม `/opt/harbor` บนเครื่อง Host** แค่ตั้งค่าและกด Deploy ใน Portainer CE ได้เลย:
 
 ### วิธีแนะนำ: Combined Stack (`Jenkins + Harbor` ใน `ci-cd-pipline-platform`)
-1. **บนเครื่อง Docker Host (ทำครั้งเดียว)** — สร้าง config และ keys ของ Harbor:
-   ```bash
-   sudo mkdir -p /opt/harbor
-   sudo cp platform/harbor/harbor.yml.example /opt/harbor/harbor.yml
-   # แก้ /opt/harbor/harbor.yml: ใส่ hostname, harbor_admin_password, database.password จริง
-   sudo bash platform/harbor/prepare-harbor.sh
-   ```
-   *(สคริปต์จะแสดงค่า Secret ของ Harbor เพื่อนำไปวางใน Portainer)*
-2. **ใน Portainer CE UI -> `Stacks` -> `+ Add stack`:**
+1. **ใน Portainer CE UI -> `Stacks` -> `+ Add stack`:**
    - **Name:** `ci-cd-pipline-platform`
    - **Build method:** `Repository`
    - **Source:** เลือก GitOps Source `ci-cd-pipline-platform`
    - **Repository reference:** `refs/heads/main` (หรือ branch ที่ push ไว้)
-   - **Compose path:** `platform/docker-compose.ci-cd.yml` *(ใช้ค่า default จาก [platform/stack.env](../platform/stack.env) ที่อยู่ใน Git อัตโนมัติ)*
-3. **Environment variables -> `Advanced mode`:**
-   - วางค่า Secret ที่ได้จาก `prepare-harbor.sh` พร้อม `JENKINS_ADMIN_PASSWORD` (ดูรูปแบบใน [platform/portainer-secrets.env.example](../platform/portainer-secrets.env.example))
-   - กด **`Deploy the stack`**
-4. รัน Preflight Check เพื่อตรวจสอบ Network, Container Health และ CLI tools ภายใน `platform-jenkins`:
+   - **Compose path:** `platform/docker-compose.ci-cd.yml` *(แม่แบบตัวแปรใน Git คือ [platform/stack.env.example](../platform/stack.env.example))*
+2. **Environment variables:**
+   - คัดลอก `platform/stack.env.example` เป็น `platform/stack.env` ในเครื่องของคุณ (ถูก ignore ใน `.gitignore` ไม่ติดเข้า Git) พร้อมใส่ค่า Secret ที่ Generate แล้ว
+   - ในหน้า Portainer CE กด **`Load variables from .env file`** แล้วเลือกไฟล์ `platform/stack.env` จากเครื่องของคุณ (หรือวางใน **`Advanced mode`** ตาม [platform/portainer-secrets.env.example](../platform/portainer-secrets.env.example))
+   - กด **`Deploy the stack`** -> `harbor-prepare` จะสร้าง config และ keys ลง named volumes แล้วสตาร์ท Jenkins + Harbor ให้ครบทุก container อัตโนมัติ
+3. รัน Preflight Check เพื่อตรวจสอบ Network, Container Health และ CLI tools ภายใน `platform-jenkins`:
    - **Windows (PowerShell):** `.\platform\scripts\preflight-check.ps1`
    - **Linux / macOS (Bash):** `./platform/scripts/preflight-check.sh`
 
-*(ทางเลือก: หากมี Harbor แยกเครื่องอยู่แล้ว ให้ใช้ `platform/jenkins/docker-compose.yml` แทน)*
+*(ทางเลือก: หากมี Harbor แยกเครื่องอยู่แล้ว ให้ใช้ `platform/jenkins/docker-compose.yml` แทน หรือใช้ [prepare-harbor.sh](../platform/harbor/prepare-harbor.sh) สำหรับการติดตั้งลง host path โดยตรง)*
 
 ---
 

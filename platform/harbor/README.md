@@ -4,18 +4,14 @@ Harbor is the trusted OCI artifact registry in the 4-plane loop (`GitHub -> Jenk
 
 ---
 
-## 0. One-Time Host Preparation (for Combined Portainer Stack)
+## 0. Automated Initialization in Combined Portainer Stack
 
-Before deploying [docker-compose.ci-cd.yml](../docker-compose.ci-cd.yml) in Portainer CE, run Harbor's official `prepare` container once on the Docker host to generate internal config files and signing keys under `/opt/harbor/common/config` and `/data/harbor`:
+When deploying [docker-compose.ci-cd.yml](../docker-compose.ci-cd.yml) in Portainer CE, the **`harbor-prepare` init-container** automatically generates all Harbor configuration files and signing keys into persistent Docker named volumes (`harbor-secret-data`, `harbor-config-*`). No manual SSH preparation on the Docker host is needed.
 
-```bash
-sudo mkdir -p /opt/harbor
-sudo cp platform/harbor/harbor.yml.example /opt/harbor/harbor.yml
-# Edit /opt/harbor/harbor.yml (set real hostname, harbor_admin_password, database.password)
-sudo bash platform/harbor/prepare-harbor.sh
-```
+- Environment template (non-secret defaults + placeholders) is stored in [stack.env.example](../stack.env.example).
+- Local generated secrets live in `platform/stack.env` (gitignored by `.gitignore`) and are loaded into Portainer CE via **Environment variables -> Load variables from .env file** (or **Advanced mode** per [portainer-secrets.env.example](../portainer-secrets.env.example)).
 
-The script prints the generated Harbor secrets to paste into Portainer CE **Environment variables -> Advanced mode** (see [portainer-secrets.env.example](../portainer-secrets.env.example)). Non-secret defaults live in [stack.env](../stack.env).
+*(Optional: For standalone host-directory Harbor installs outside the combined stack, you can still use [harbor.yml.example](harbor.yml.example) and [prepare-harbor.sh](prepare-harbor.sh).)*
 
 ---
 
