@@ -158,6 +158,9 @@ pipeline {
         }
 
         stage('Push Image to Harbor') {
+            when {
+                expression { !env.CHANGE_ID }
+            }
             steps {
                 script {
                     withCredentials([usernamePassword(credentialsId: env.HARBOR_CREDS_ID, usernameVariable: 'HARBOR_USER', passwordVariable: 'HARBOR_PASS')]) {
@@ -183,7 +186,7 @@ pipeline {
         stage('Deploy to DEV (Portainer CE API)') {
             when {
                 expression {
-                    return params.DEPLOY_ENV == 'DEV' || (params.DEPLOY_ENV == 'AUTO' && env.TARGET_BRANCH == 'develop')
+                    return !env.CHANGE_ID && (params.DEPLOY_ENV == 'DEV' || (params.DEPLOY_ENV == 'AUTO' && env.TARGET_BRANCH == 'develop'))
                 }
             }
             steps {
@@ -202,7 +205,7 @@ pipeline {
         stage('Deploy to PROD (Portainer CE API)') {
             when {
                 expression {
-                    return params.DEPLOY_ENV == 'PROD' || (params.DEPLOY_ENV == 'AUTO' && (env.TARGET_BRANCH == 'main' || env.TARGET_BRANCH == 'master'))
+                    return !env.CHANGE_ID && (params.DEPLOY_ENV == 'PROD' || (params.DEPLOY_ENV == 'AUTO' && (env.TARGET_BRANCH == 'main' || env.TARGET_BRANCH == 'master')))
                 }
             }
             steps {

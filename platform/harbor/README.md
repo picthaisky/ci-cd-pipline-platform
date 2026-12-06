@@ -1,15 +1,30 @@
 # Harbor Registry Setup (Foundational Tier)
 
-Harbor is the trusted OCI artifact registry in the 4-plane loop (`GitHub -> Jenkins -> Harbor -> Portainer CE`). Harbor is normally installed on a dedicated Linux VM using the official Harbor online/offline installer.
+Harbor is the trusted OCI artifact registry in the 4-plane loop (`GitHub -> Jenkins -> Harbor -> Portainer CE`). You can either run Harbor on a dedicated VM or deploy it alongside Jenkins in a single Portainer CE stack using [docker-compose.ci-cd.yml](../docker-compose.ci-cd.yml).
+
+---
+
+## 0. One-Time Host Preparation (for Combined Portainer Stack)
+
+Before deploying [docker-compose.ci-cd.yml](../docker-compose.ci-cd.yml) in Portainer CE, run Harbor's official `prepare` container once on the Docker host to generate internal config files and signing keys under `/opt/harbor/common/config` and `/data/harbor`:
+
+```bash
+sudo mkdir -p /opt/harbor
+sudo cp platform/harbor/harbor.yml.example /opt/harbor/harbor.yml
+# Edit /opt/harbor/harbor.yml (set real hostname, harbor_admin_password, database.password)
+sudo bash platform/harbor/prepare-harbor.sh
+```
+
+The script prints the generated Harbor secrets to paste into Portainer CE **Environment variables -> Advanced mode** (see [portainer-secrets.env.example](../portainer-secrets.env.example)). Non-secret defaults live in [stack.env](../stack.env).
 
 ---
 
 ## 1. Create Project & Security Policies
 
-1. Log in to Harbor UI as administrator (`https://<HARBOR_HOST>`).
+1. Log in to Harbor UI as administrator (`http://<HARBOR_HOST>:8082` or `https://<HARBOR_HOST>`).
 2. Create a private project named **`apps`** (or match `HARBOR_PROJECT` in `Jenkinsfile`).
 3. Under **Projects -> apps -> Configuration**:
-   - Optional (recommended): Enable **Automatically scan images on push** (uses Harbor's built-in Trivy scanner, reducing load on Jenkins).
+   - Optional (recommended): Enable **Automatically scan images on push** if Trivy adapter is deployed.
    - Optional (recommended): Enable **Prevent vulnerable images from running** once severity policy is agreed.
 4. Under **Projects -> apps -> Tag Immutability**:
    - Add rule for repository `**` and tag `**` (or `*.*.*-*`) so released `<version>-<build>-<sha>` tags cannot be overwritten.
@@ -29,13 +44,13 @@ Separate CI push credentials from CD pull credentials:
 
 ---
 
-## 3. Configure Docker / Jenkins Trust (Lab Self-Signed TLS)
+## 3. Configure Docker / Jenkins Trust (Lab Self-Signed TLS or HTTP)
 
-If Harbor uses an internal CA or self-signed certificate in a lab environment:
+If Harbor uses an internal CA or self-signed certificate (or plain HTTP in an isolated lab):
 
-1. Copy the Harbor CA certificate (`ca.crt`) to `/etc/docker/certs.d/<HARBOR_HOST>/ca.crt` on the Docker host running Jenkins and Portainer workloads.
-2. Reload Docker daemon or trust the CA at OS level (`update-ca-certificates`).
-3. Verify login from the Jenkins agent host:
-   ```bash
-   docker login <HARBOR_HOST> -u 'robot$apps+harbor-push'
-   ```
+- **Self-signed TLS:** Copy Harbor's `ca.crt` to `/etc/docker/certs.d/<HARBOR_HOST>/ca.crt` on the Docker host running Jenkins and Portainer workloads, and update OS CA trust (`update-ca-certificates`).
+- **Isolated Lab HTTP (port `8082`):** Add `"<HARBOR_HOST>:8082"` to `"insecure-registries"` in `/etc/docker/daemon.json` and restart Docker.
+- Verify login from the Jenkins container:
+  ```bash
+  docker exec -it platform-jenkins docker login <HARBOR_HOST> -u 'robot$apps+harbor-push'
+  ```

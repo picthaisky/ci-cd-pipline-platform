@@ -15,11 +15,11 @@
 .PARAMETER HarborProject
     Harbor project name (defaults to 'apps').
 .PARAMETER AppPort
-    Published host port (defaults to 8000).
+    Published host port (defaults to 8830).
 .PARAMETER ContainerPort
     Internal container listening port (defaults to 8000).
 .EXAMPLE
-    .\init-basic-project.ps1 -TargetRepoPath "D:\GitHub\my-api" -AppName "my-api" -AppPort 8000
+    .\init-basic-project.ps1 -TargetRepoPath "D:\GitHub\my-api" -AppName "my-api" -AppPort 8830
 #>
 
 param(
@@ -32,7 +32,7 @@ param(
     [string]$AppDir = ".",
     [string]$HarborHost = "harbor.example.local",
     [string]$HarborProject = "apps",
-    [int]$AppPort = 8000,
+    [int]$AppPort = 8830,
     [int]$ContainerPort = 8000
 )
 
@@ -74,7 +74,7 @@ $se = [System.IO.File]::ReadAllText((Join-Path $ScriptDir "stack.env.example"), 
 $se = $se.Replace("my-app", $AppName)
 $se = $se.Replace("harbor.example.local", $HarborHost)
 $se = $se.Replace("/apps/", "/$HarborProject/")
-$se = $se.Replace("APP_PORT=8000", "APP_PORT=$AppPort")
+$se = $se.Replace("APP_PORT=8830", "APP_PORT=$AppPort")
 $se = $se.Replace("CONTAINER_PORT=8000", "CONTAINER_PORT=$ContainerPort")
 [System.IO.File]::WriteAllText((Join-Path $TargetRepoPath "stack.env.example"), $se, $Utf8NoBom)
 Write-Host "[OK] Created stack.env.example" -ForegroundColor Green

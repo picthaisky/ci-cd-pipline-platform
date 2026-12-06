@@ -79,6 +79,25 @@ if ($LASTEXITCODE -eq 0 -and $jenkinsRunning -eq "true") {
     } else {
         Warn "Optional CLI 'trivy' is not installed in platform-jenkins (ENABLE_TRIVY_SCAN must remain false)."
     }
+
+    $null = docker exec platform-jenkins curl -fsSI --max-time 5 https://api.github.com 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        Pass "platform-jenkins can reach https://api.github.com."
+    } else {
+        Warn "platform-jenkins cannot reach https://api.github.com (check container DNS/firewall/proxy)."
+    }
+}
+
+# 6. Host GitHub HTTPS connectivity
+try {
+    $resp = Invoke-WebRequest -Uri "https://api.github.com" -Method Head -TimeoutSec 5 -UseBasicParsing -ErrorAction Stop
+    if ($resp.StatusCode -ge 200 -and $resp.StatusCode -lt 400) {
+        Pass "Host can reach https://api.github.com (HTTP $($resp.StatusCode))."
+    } else {
+        Warn "Host returned HTTP $($resp.StatusCode) for https://api.github.com."
+    }
+} catch {
+    Warn "Host cannot reach https://api.github.com (check proxy/firewall/DNS)."
 }
 
 Write-Host "=== Summary: Failures=$Failures, Warnings=$Warnings ===" -ForegroundColor Cyan
