@@ -1,0 +1,293 @@
+# ==============================================================================
+# Combined Foundational CI/CD Stack: Jenkins LTS + Harbor Registry
+# Intended for Portainer CE -> Stacks -> Repository:
+#   Compose path: platform/docker-compose.ci-cd.yml
+#   Non-secret defaults: platform/stack.env
+#   Secrets: Portainer UI Environment variables (see platform/portainer-secrets.env.example)
+# Prerequisite on Docker host: run `sudo bash platform/harbor/prepare-harbor.sh` once.
+# ==============================================================================
+
+services:
+  jenkins:
+    build:
+      context: ./jenkins
+      dockerfile: Dockerfile
+      args:
+        INSTALL_TRIVY: "${INSTALL_TRIVY:-true}"
+    pull_policy: build
+    image: ci-cd-platform/jenkins:2.580.2-lts-jdk21
+    container_name: platform-jenkins
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    user: "1000:1000"
+    group_add:
+      - "${DOCKER_GID:-999}"
+    env_file:
+      - path: stack.env
+        required: false
+    ports:
+      - "${JENKINS_HTTP_PORT:-8085}:8080"
+      - "${JENKINS_AGENT_PORT:-50000}:50000"
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    environment:
+      TZ: ${TZ:-Asia/Bangkok}
+      JAVA_OPTS: "-XX:+UseG1GC -Xms512m -Xmx1536m"
+      JENKINS_ADMIN_USER: ${JENKINS_ADMIN_USER:-admin}
+      JENKINS_ADMIN_PASSWORD: ${JENKINS_ADMIN_PASSWORD:?Set JENKINS_ADMIN_PASSWORD in Portainer Environment variables}
+    volumes:
+      - jenkins-home:/var/jenkins_home
+      - /var/run/docker.sock:/var/run/docker.sock
+    networks:
+      - management-net
+      - app-net
+      - harbor
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/login || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 60s
+
+  postgresql:
+    image: goharbor/harbor-db:${HARBOR_VERSION:-v2.11.1}
+    container_name: harbor-db
+    restart: unless-stopped
+    env_file:
+      - path: stack.env
+        required: false
+    environment:
+      POSTGRES_PASSWORD: ${HARBOR_DB_PASSWORD:?Set HARBOR_DB_PASSWORD in Portainer Environment variables}
+    volumes:
+      - ${HARBOR_DATA_DIR:-/data/harbor}/database:/var/lib/postgresql/data:z
+    networks:
+      - harbor
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 20s
+
+  redis:
+    image: goharbor/redis-photon:${HARBOR_VERSION:-v2.11.1}
+    container_name: harbor-redis
+    restart: unless-stopped
+    volumes:
+      - ${HARBOR_DATA_DIR:-/data/harbor}/redis:/var/lib/redis:z
+    networks:
+      - harbor
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "redis-cli ping | grep -q PONG || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  registry:
+    image: goharbor/registry-photon:${HARBOR_VERSION:-v2.11.1}
+    container_name: harbor-registry
+    restart: unless-stopped
+    volumes:
+      - ${HARBOR_DATA_DIR:-/data/harbor}/registry:/storage:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/registry/:/etc/registry/:z
+      - ${HARBOR_DATA_DIR:-/data/harbor}/secret/registry/root.crt:/etc/registry/root.crt:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+    networks:
+      - harbor
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  registryctl:
+    image: goharbor/harbor-registryctl:${HARBOR_VERSION:-v2.11.1}
+    container_name: harbor-registryctl
+    restart: unless-stopped
+    env_file:
+      - path: stack.env
+        required: false
+    environment:
+      CORE_SECRET: ${HARBOR_CORE_SECRET:?Set HARBOR_CORE_SECRET in Portainer Environment variables}
+      JOBSERVICE_SECRET: ${HARBOR_JOBSERVICE_SECRET:?Set HARBOR_JOBSERVICE_SECRET in Portainer Environment variables}
+    volumes:
+      - ${HARBOR_DATA_DIR:-/data/harbor}/registry:/storage:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/registry/:/etc/registry/:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/registryctl/config.yml:/etc/registryctl/config.yml:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+    depends_on:
+      - registry
+    networks:
+      - harbor
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  core:
+    image: goharbor/harbor-core:${HARBOR_VERSION:-v2.11.1}
+    container_name: harbor-core
+    restart: unless-stopped
+    env_file:
+      - path: stack.env
+        required: false
+    environment:
+      PORT: "8080"
+      CONFIG_PATH: /etc/core/app.conf
+      EXT_ENDPOINT: ${HARBOR_EXT_ENDPOINT:-http://harbor.example.local:8082}
+      CORE_URL: http://core:8080
+      CORE_LOCAL_URL: http://127.0.0.1:8080
+      JOBSERVICE_URL: http://jobservice:8080
+      REGISTRY_URL: http://registry:5000
+      REGISTRY_CONTROLLER_URL: http://registryctl:8080
+      TOKEN_SERVICE_URL: http://core:8080/service/token
+      DATABASE_TYPE: postgresql
+      POSTGRESQL_HOST: postgresql
+      POSTGRESQL_PORT: "5432"
+      POSTGRESQL_USERNAME: postgres
+      POSTGRESQL_PASSWORD: ${HARBOR_DB_PASSWORD:?Set HARBOR_DB_PASSWORD in Portainer Environment variables}
+      POSTGRESQL_DATABASE: registry
+      POSTGRESQL_SSLMODE: disable
+      _REDIS_URL_CORE: redis://redis:6379/0
+      _REDIS_URL_REG: redis://redis:6379/2
+      HARBOR_ADMIN_PASSWORD: ${HARBOR_ADMIN_PASSWORD:?Set HARBOR_ADMIN_PASSWORD in Portainer Environment variables}
+      CORE_SECRET: ${HARBOR_CORE_SECRET:?Set HARBOR_CORE_SECRET in Portainer Environment variables}
+      JOBSERVICE_SECRET: ${HARBOR_JOBSERVICE_SECRET:?Set HARBOR_JOBSERVICE_SECRET in Portainer Environment variables}
+      CSRF_KEY: ${HARBOR_CSRF_KEY:?Set HARBOR_CSRF_KEY in Portainer Environment variables}
+      REGISTRY_CREDENTIAL_USERNAME: ${HARBOR_REGISTRY_USER:-harbor_registry_user}
+      REGISTRY_CREDENTIAL_PASSWORD: ${HARBOR_REGISTRY_PASSWORD:?Set HARBOR_REGISTRY_PASSWORD in Portainer Environment variables}
+      REGISTRY_STORAGE_PROVIDER_NAME: filesystem
+      LOG_LEVEL: info
+      WITH_TRIVY: "false"
+      SYNC_REGISTRY: "false"
+      CHART_CACHE_DRIVER: redis
+      PERMITTED_REGISTRY_TYPES_FOR_PROXY_CACHE: docker-hub,harbor,azure-acr,aws-ecr,google-gcr,quay,docker-registry,github-ghcr,jfrog-artifactory
+    volumes:
+      - ${HARBOR_DATA_DIR:-/data/harbor}/ca_download/:/etc/core/ca/:z
+      - ${HARBOR_DATA_DIR:-/data/harbor}/:/data/:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/core/certificates/:/etc/core/certificates/:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/core/app.conf:/etc/core/app.conf:z
+      - ${HARBOR_DATA_DIR:-/data/harbor}/secret/core/private_key.pem:/etc/core/private_key.pem:z
+      - ${HARBOR_DATA_DIR:-/data/harbor}/secret/keys/secretkey:/etc/core/key:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+    depends_on:
+      postgresql:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      registry:
+        condition: service_started
+    networks:
+      - harbor
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:8080/api/v2.0/ping || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+  portal:
+    image: goharbor/harbor-portal:${HARBOR_VERSION:-v2.11.1}
+    container_name: harbor-portal
+    restart: unless-stopped
+    depends_on:
+      - core
+    networks:
+      - harbor
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  jobservice:
+    image: goharbor/harbor-jobservice:${HARBOR_VERSION:-v2.11.1}
+    container_name: harbor-jobservice
+    restart: unless-stopped
+    env_file:
+      - path: stack.env
+        required: false
+    environment:
+      CORE_SECRET: ${HARBOR_CORE_SECRET:?Set HARBOR_CORE_SECRET in Portainer Environment variables}
+      JOBSERVICE_SECRET: ${HARBOR_JOBSERVICE_SECRET:?Set HARBOR_JOBSERVICE_SECRET in Portainer Environment variables}
+      CORE_URL: http://core:8080
+      REGISTRY_URL: http://registry:5000
+      REGISTRY_CONTROLLER_URL: http://registryctl:8080
+      REGISTRY_CREDENTIAL_USERNAME: ${HARBOR_REGISTRY_USER:-harbor_registry_user}
+      REGISTRY_CREDENTIAL_PASSWORD: ${HARBOR_REGISTRY_PASSWORD:?Set HARBOR_REGISTRY_PASSWORD in Portainer Environment variables}
+      TOKEN_SERVICE_URL: http://core:8080/service/token
+      LOG_LEVEL: info
+    volumes:
+      - ${HARBOR_DATA_DIR:-/data/harbor}/job_logs:/var/log/jobs:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/jobservice/config.yml:/etc/jobservice/config.yml:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+    depends_on:
+      - core
+      - redis
+    networks:
+      - harbor
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+  proxy:
+    image: goharbor/nginx-photon:${HARBOR_VERSION:-v2.11.1}
+    container_name: harbor-proxy
+    restart: unless-stopped
+    env_file:
+      - path: stack.env
+        required: false
+    ports:
+      - "${HARBOR_HTTP_PORT:-8082}:8080"
+      # Uncomment if HTTPS is enabled in harbor.yml before running prepare-harbor.sh:
+      # - "${HARBOR_HTTPS_PORT:-8443}:8443"
+    volumes:
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/nginx:/etc/nginx:z
+      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+    depends_on:
+      - portal
+      - core
+    networks:
+      - harbor
+      - management-net
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "50m"
+        max-file: "3"
+
+volumes:
+  jenkins-home:
+    name: jenkins-home
+
+networks:
+  harbor:
+    driver: bridge
+  management-net:
+    external: true
+  app-net:
+    external: true

@@ -29,7 +29,7 @@ Jenkins Declarative Pipeline (Custom LTS Image: docker-cli + jq + curl + trivy)
 | Path | คำอธิบาย |
 | :--- | :--- |
 | [AGENTS.md](AGENTS.md) | กติกา Governance ฉบับ Foundational Tier |
-| [platform/](platform/) | Docker networks (`management-net`, `app-net`), Custom Jenkins LTS (`Dockerfile` + `plugins.txt`), Portainer CE, Preflight scripts, คู่มือ Harbor |
+| [platform/](platform/) | Docker networks, Combined Stack (`docker-compose.ci-cd.yml` + `stack.env`), Custom Jenkins LTS, Preflight scripts, คู่มือ & สคริปต์เตรียม Harbor |
 | [ci/deploy-portainer-api.sh](ci/deploy-portainer-api.sh) | สคริปต์อัปเดต Portainer CE Stack ผ่าน HTTP API + บันทึก `IMAGE_REF` เดิมสำหรับ Rollback |
 | [ci/verify-health.sh](ci/verify-health.sh) | สคริปต์ตรวจ `/health` แบบ retry loop (fail จริงเมื่อไม่ผ่าน) |
 | [templates/](templates/) | `Jenkinsfile.basic`, `docker-compose.app.yml`, `stack.env.example`, `.dockerignore`, `init-basic-project.ps1` |
@@ -46,12 +46,9 @@ Jenkins Declarative Pipeline (Custom LTS Image: docker-cli + jq + curl + trivy)
    ```powershell
    .\platform\networks\create-networks.ps1
    ```
-2. คัดลอก `.env.example` เป็น `.env` แล้วปรับค่าให้ตรงเครื่อง จากนั้น build & start Jenkins และ Portainer CE:
-   ```powershell
-   Copy-Item .env.example .env
-   docker compose --env-file .env -f platform\jenkins\docker-compose.yml up -d --build
-   docker compose --env-file .env -f platform\portainer\docker-compose.yml up -d
-   .\platform\scripts\preflight-check.ps1
-   ```
+2. เตรียม config ของ Harbor บนเครื่อง host (`prepare-harbor.sh`) แล้ว Deploy Stack รวม **`Jenkins + Harbor`** บน Portainer CE (`Stacks -> Add stack -> Repository`):
+   - **Compose path:** `platform/docker-compose.ci-cd.yml` (อ่านค่าเริ่มต้น non-secret จาก [platform/stack.env](platform/stack.env))
+   - **Environment variables (Advanced mode):** ใส่ Secret ตาม [platform/portainer-secrets.env.example](platform/portainer-secrets.env.example)
+   - หรือรันเฉพาะ Jenkins ด้วย `docker compose --env-file .env -f platform\jenkins\docker-compose.yml up -d --build` แล้วตรวจด้วย `.\platform\scripts\preflight-check.ps1`
 3. อัปเดตค่า `HARBOR_HOST` / Portainer Stack IDs ใน [sample-app/Jenkinsfile](sample-app/Jenkinsfile), push ขึ้น GitHub แล้วรัน Job บน Jenkins (ดูรายละเอียดใน [docs/setup-guide.md](docs/setup-guide.md))
 4. นำไปใช้กับโปรเจกต์อื่นด้วย [templates/init-basic-project.ps1](templates/init-basic-project.ps1)

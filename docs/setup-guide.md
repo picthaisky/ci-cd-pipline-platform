@@ -23,21 +23,33 @@ chmod +x platform/networks/create-networks.sh platform/scripts/preflight-check.s
 
 ---
 
-## ขั้นตอนที่ 2: Build Custom Jenkins Image และสตาร์ท Jenkins LTS + Portainer CE
+## ขั้นตอนที่ 2: เตรียม Harbor Config และ Deploy Stack รวม (`Jenkins + Harbor`) บน Portainer CE
 
-1. คัดลอก `.env.example` เป็น `.env` และเปลี่ยน `JENKINS_ADMIN_PASSWORD` รวมถึงตรวจสอบค่า `DOCKER_GID` (บน Linux เช็คด้วย `getent group docker | cut -d: -f3`):
+สามารถรันแบบ **แยก Stack** (Jenkins อย่างเดียว) หรือ **รวม Jenkins + Harbor ใน Stack เดียวกัน** ผ่าน Portainer CE `Repository` ได้:
+
+### วิธีแนะนำ: Combined Stack (`Jenkins + Harbor` ใน `ci-cd-pipline-platform`)
+1. **บนเครื่อง Docker Host (ทำครั้งเดียว)** — สร้าง config และ keys ของ Harbor:
    ```bash
-   cp .env.example .env
+   sudo mkdir -p /opt/harbor
+   sudo cp platform/harbor/harbor.yml.example /opt/harbor/harbor.yml
+   # แก้ /opt/harbor/harbor.yml: ใส่ hostname, harbor_admin_password, database.password จริง
+   sudo bash platform/harbor/prepare-harbor.sh
    ```
-2. Build และสตาร์ท Jenkins (Custom Image ที่ติดตั้ง `docker-ce-cli`, `jq`, `curl`, `trivy` และ plugins พื้นฐานให้แล้ว) พร้อม Portainer CE:
-   ```bash
-   docker compose --env-file .env -f platform/jenkins/docker-compose.yml up -d --build
-   docker compose --env-file .env -f platform/portainer/docker-compose.yml up -d
-   ```
-   *(หากไม่ต้องการติดตั้ง Trivy ใน Jenkins Image สามารถตั้ง `INSTALL_TRIVY=false` ใน `.env` ก่อน `--build`)*
-3. รัน Preflight Check เพื่อตรวจสอบ Network, Container Health และ CLI tools ภายใน `platform-jenkins`:
+   *(สคริปต์จะแสดงค่า Secret ของ Harbor เพื่อนำไปวางใน Portainer)*
+2. **ใน Portainer CE UI -> `Stacks` -> `+ Add stack`:**
+   - **Name:** `ci-cd-pipline-platform`
+   - **Build method:** `Repository`
+   - **Source:** เลือก GitOps Source `ci-cd-pipline-platform`
+   - **Repository reference:** `refs/heads/main` (หรือ branch ที่ push ไว้)
+   - **Compose path:** `platform/docker-compose.ci-cd.yml` *(ใช้ค่า default จาก [platform/stack.env](../platform/stack.env) ที่อยู่ใน Git อัตโนมัติ)*
+3. **Environment variables -> `Advanced mode`:**
+   - วางค่า Secret ที่ได้จาก `prepare-harbor.sh` พร้อม `JENKINS_ADMIN_PASSWORD` (ดูรูปแบบใน [platform/portainer-secrets.env.example](../platform/portainer-secrets.env.example))
+   - กด **`Deploy the stack`**
+4. รัน Preflight Check เพื่อตรวจสอบ Network, Container Health และ CLI tools ภายใน `platform-jenkins`:
    - **Windows (PowerShell):** `.\platform\scripts\preflight-check.ps1`
    - **Linux / macOS (Bash):** `./platform/scripts/preflight-check.sh`
+
+*(ทางเลือก: หากมี Harbor แยกเครื่องอยู่แล้ว ให้ใช้ `platform/jenkins/docker-compose.yml` แทน)*
 
 ---
 
@@ -61,21 +73,22 @@ chmod +x platform/networks/create-networks.sh platform/scripts/preflight-check.s
 3. สร้าง **User เฉพาะสำหรับ CI/CD Automation** (เช่น `jenkins-deployer`, Non-Admin) ที่มีสิทธิ์เฉพาะ Environment/Stack ที่อนุญาต จากนั้นสร้าง **API Key** สำหรับ DEV และ PROD
 4. สร้าง Stack เริ่มต้นสำหรับ DEV (และ PROD):
    - ไปที่ **Stacks -> Add stack** -> เลือก **Upload** หรือ **Web editor** ใช้เนื้อหาจาก [sample-app/docker-compose.yml](../sample-app/docker-compose.yml)
-   - เพิ่ม Environment variables จาก [sample-app/stack.env.example](../sample-app/stack.env.example) (เช่น `IMAGE_REF`, `APP_PORT=8000`, `APP_ENV=development`)
+   - เพิ่ม Environment variables จาก [sample-app/stack.env.example](../sample-app/stack.env.example) (เช่น `IMAGE_REF`, `APP_PORT=8830`, `APP_ENV=development`)
 5. จดค่า `endpointId` และ `stackId` จาก URL ของ Portainer Stack (หรือเรียก `GET /api/stacks` ผ่าน curl) เพื่อนำไปใส่ใน Jenkinsfile
 
 ---
 
 ## ขั้นตอนที่ 5: ตั้งค่า Jenkins Credentials และ Pipeline Job
 
-1. เข้า Jenkins (`http://<HOST>:8080`) -> **Manage Jenkins -> Credentials -> System -> Global credentials**:
+1. เข้า Jenkins (`http://<HOST>:8085`) -> **Manage Jenkins -> Credentials -> System -> Global credentials**:
+   - `github-pat`: Kind = **Username with password** (ใส่ GitHub username และ Fine-Grained PAT สำหรับดึงโค้ด + ส่ง Commit Status)
    - `harbor-robot-push`: Kind = **Username with password** (ใส่ `robot$apps+harbor-push` และ token)
    - `portainer-api-key-dev`: Kind = **Secret text** (ใส่ Portainer API Key สำหรับ DEV)
    - `portainer-api-key-prod`: Kind = **Secret text** (ใส่ Portainer API Key สำหรับ PROD)
 2. ปรับค่าใน `environment {}` ของ [sample-app/Jenkinsfile](../sample-app/Jenkinsfile) ให้ตรงกับเครื่องของคุณ:
    - `HARBOR_HOST`: hostname/IP ของ Harbor จริง
    - `PORTAINER_URL`, `PORTAINER_ENDPOINT_ID`, `PORTAINER_STACK_ID_DEV`, `PORTAINER_STACK_ID_PROD`
-   - `DEV_HEALTH_URL` / `PROD_HEALTH_URL`: ค่าเริ่มต้นคือ `http://fastapi-demo:8000/health` (ใช้ได้ทันทีเมื่อ Jenkins และแอปอยู่บน `app-net` เครื่องเดียวกัน; ถ้ารันแอปคนละเครื่องให้เปลี่ยนเป็น `http://<SERVER_IP>:8000/health`)
+   - `DEV_HEALTH_URL` / `PROD_HEALTH_URL`: ค่าเริ่มต้นคือ `http://fastapi-demo:8000/health` (ใช้ได้ทันทีเมื่อ Jenkins และแอปอยู่บน `app-net` เครื่องเดียวกัน; ถ้ารันแอปคนละเครื่องให้เปลี่ยนเป็น `http://<SERVER_IP>:8830/health`)
 3. Commit และ Push โค้ดขึ้น GitHub Repository ของคุณ
 4. ใน Jenkins สร้าง Job ประเภท **Pipeline** (หรือ Multibranch Pipeline):
    - **Definition:** `Pipeline script from SCM` -> `Git`
@@ -90,3 +103,39 @@ chmod +x platform/networks/create-networks.sh platform/scripts/preflight-check.s
    - Pipeline จะ checkout -> รัน `docker build --target test` (`ruff` + `pytest`) -> build runtime image -> push ไป Harbor -> อัปเดต Portainer Stack -> ยิง `GET /health`
 2. **ทดสอบ Optional Trivy Scan:** ติ๊ก `ENABLE_TRIVY_SCAN=true` (Trivy CLI ถูกติดตั้งมาใน Custom Jenkins Image แล้ว)
 3. **ทดสอบ Rollback อัตโนมัติ:** ตั้ง `DEV_HEALTH_URL` ชี้ไปยัง path ที่ไม่มีอยู่ชั่วคราว (เช่น `/health-broken`) โดยเปิด `ENABLE_AUTO_ROLLBACK=true` -> Pipeline จะ fail และเรียก `ci/deploy-portainer-api.sh` ถอยกลับเป็น `IMAGE_REF` เดิมใน `.prev_image_ref_dev`
+
+---
+
+## GitHub Integration & Webhook Checklist
+
+1. **สร้าง Fine-Grained GitHub PAT (สิทธิ์ต่ำสุดที่จำเป็น):**
+   - ไปที่ GitHub -> **Settings -> Developer settings -> Personal access tokens -> Fine-grained tokens**
+   - จำกัดสิทธิ์เฉพาะ Repository `ci-cd-pipline-platform` และตั้ง Permissions:
+     - `Contents`: **Read-only**
+     - `Commit statuses`: **Read and write** *(ให้ Jenkins ส่งผล Pass/Fail กลับเข้า PR)*
+     - `Pull requests`: **Read-only**
+     - `Metadata`: **Read-only**
+   - นำไปบันทึกใน Jenkins Credential (`github-pat`) และใน Portainer **GitOps Sources**
+
+2. **ตั้งค่า Jenkins Job (แนะนำ Multibranch Pipeline ด้วย `github-branch-source`):**
+   - ใช้ **Multibranch Pipeline** -> Add source **GitHub** -> เลือก `github-pat`
+   - ตั้ง **Discover branches** และ **Discover pull requests from origin** (Merging the pull request with the current target branch revision)
+   - **หมายเหตุความปลอดภัย:** ใน `Jenkinsfile` มีการป้องกัน `!env.CHANGE_ID` ไว้ที่ Stage `Push Image to Harbor` และ `Deploy` แล้ว ดังนั้น Pull Request จะรันเฉพาะ `Lint & Unit Test` + `Build Docker Image` และส่ง Status Check กลับ GitHub โดยไม่เข้าถึง Harbor/Portainer secrets
+
+3. **ตั้งค่า GitHub Webhook (และ Fallback Polling):**
+   - **กรณี Jenkins มี HTTPS URL ที่ GitHub เรียกถึงได้:**
+     - ไปที่ GitHub Repo -> **Settings -> Webhooks -> Add webhook**
+     - **Payload URL:** `https://<JENKINS_DOMAIN>/github-webhook/` *(ต้องมี `/` ปิดท้ายเสมอ)*
+     - **Content type:** `application/json`
+     - **Secret:** สร้างรหัสสุ่มแล้วนำไปตั้งให้ตรงกันใน Jenkins (**Manage Jenkins -> System -> GitHub -> GitHub Servers -> Secret**)
+     - **Events:** เลือก `Just the push event` หรือ `Let me select individual events` (`Pushes`, `Pull requests`)
+   - **กรณี Jenkins อยู่ในวง LAN/Lab ที่ GitHub ยิงเข้าไม่ได้:** `Jenkinsfile` มี `pollSCM('H/5 * * * *')` ให้อยู่แล้ว (Jenkins จะดึงโค้ดอัตโนมัติทุก ~5 นาที)
+
+4. **ตั้งค่า Branch Protection Rules บน GitHub:**
+   - เปิด **Branch protection** (หรือ Rulesets) ให้ branch `main` และ `develop`:
+     - Require a pull request before merging (อย่างน้อย 1 approval)
+     - Require status checks to pass before merging (เลือก Jenkins status check)
+     - ปิด force-push และ branch deletion
+
+5. **ตรวจให้ Git Remote และ Branch ในเครื่องตรงกับ Portainer:**
+   - ตรวจสอบด้วย `git remote -v` และ `git branch -a` ว่าปลายทาง `origin` ชี้ไปยัง repository เดียวกับใน Portainer **GitOps Sources** และ branch ที่ push ตรงกับ **Repository reference** (เช่น `refs/heads/main`)

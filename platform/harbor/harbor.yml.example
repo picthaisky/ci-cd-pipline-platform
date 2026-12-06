@@ -1,0 +1,36 @@
+# ==============================================================================
+# Harbor Configuration Template for One-Time Prepare (`prepare-harbor.sh`)
+# Copy to /opt/harbor/harbor.yml on your Docker host and replace CHANGE_ME_* values.
+# NEVER commit real passwords to Git.
+# ==============================================================================
+
+hostname: harbor.example.local
+
+http:
+  port: 8082
+
+# Uncomment if terminating TLS directly at Harbor nginx (recommended for non-HTTP Docker push):
+# https:
+#   port: 8443
+#   certificate: /etc/letsencrypt/live/harbor.example.local/fullchain.pem
+#   private_key: /etc/letsencrypt/live/harbor.example.local/privkey.pem
+
+# Initial Harbor admin password (change before running prepare-harbor.sh)
+harbor_admin_password: CHANGE_ME_HARBOR_ADMIN_PASSWORD
+
+database:
+  password: CHANGE_ME_HARBOR_DB_PASSWORD
+  max_idle_conns: 100
+  max_open_conns: 900
+  ssl_mode: disable
+
+data_volume: /data/harbor
+
+log:
+  level: info
+  local:
+    rotate_count: 50
+    rotate_size: 200M
+    location: /var/log/harbor
+
+_version: 2.11.0

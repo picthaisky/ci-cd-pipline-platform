@@ -73,6 +73,18 @@ if [[ "$(docker inspect --format '{{.State.Running}}' platform-jenkins 2>/dev/nu
   else
     warn "Optional CLI 'trivy' is not installed in platform-jenkins (ENABLE_TRIVY_SCAN must remain false)."
   fi
+  if docker exec platform-jenkins curl -fsSI --max-time 5 https://api.github.com >/dev/null 2>&1; then
+    pass "platform-jenkins can reach https://api.github.com."
+  else
+    warn "platform-jenkins cannot reach https://api.github.com (check container DNS/firewall/proxy)."
+  fi
+fi
+
+# 6. Host GitHub HTTPS connectivity
+if curl -fsSI --max-time 5 https://api.github.com >/dev/null 2>&1; then
+  pass "Host can reach https://api.github.com."
+else
+  warn "Host cannot reach https://api.github.com (check proxy/firewall/DNS)."
 fi
 
 echo "=== Summary: Failures=${FAILURES}, Warnings=${WARNINGS} ==="
