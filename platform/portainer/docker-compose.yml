@@ -1,0 +1,37 @@
+# ==============================================================================
+# Portainer Community Edition (CE) — Foundational Control Plane
+# Uses Portainer HTTP API for CI/CD stack updates (CE does not include BE Stack Webhooks).
+# Verify latest 2.x LTS tag/digest for your target environment before production use.
+# ==============================================================================
+
+services:
+  portainer:
+    image: portainer/portainer-ce:2.21.3-alpine
+    container_name: platform-portainer
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    ports:
+      - "${PORTAINER_HTTP_PORT:-9000}:9000"
+      - "${PORTAINER_HTTPS_PORT:-9443}:9443"
+    environment:
+      - TZ=${TZ:-Asia/Bangkok}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - portainer-data:/data
+    networks:
+      - management-net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q --spider http://localhost:9000/api/system/status || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+
+volumes:
+  portainer-data:
+    name: portainer-data
+
+networks:
+  management-net:
+    external: true

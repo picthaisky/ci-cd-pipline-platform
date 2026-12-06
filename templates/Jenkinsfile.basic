@@ -1,0 +1,281 @@
+// ==============================================================================
+// Foundational CI/CD Pipeline Template (Basic Tier — No SonarQube Container)
+// Flow: GitHub SCM -> Jenkins CI/CD -> Harbor Registry -> Portainer CE HTTP API
+// Encoding: UTF-8 without BOM
+// ==============================================================================
+
+pipeline {
+    agent any
+
+    options {
+        timeout(time: 30, unit: 'MINUTES')
+        buildDiscarder(logRotator(numToKeepStr: '20'))
+        disableConcurrentBuilds()
+    }
+
+    triggers {
+        githubPush()
+        pollSCM('H/5 * * * *')
+    }
+
+    parameters {
+        choice(
+            name: 'DEPLOY_ENV',
+            choices: ['AUTO', 'DEV', 'PROD', 'NONE'],
+            description: 'Target deployment environment (AUTO follows Git branch: develop -> DEV, main/master -> PROD)'
+        )
+        booleanParam(
+            name: 'ENABLE_TRIVY_SCAN',
+            defaultValue: false,
+            description: 'Optional: Run Trivy container image vulnerability scan (requires trivy CLI on Jenkins agent)'
+        )
+        booleanParam(
+            name: 'ENABLE_AUTO_ROLLBACK',
+            defaultValue: true,
+            description: 'Automatically rollback Portainer stack to previous IMAGE_REF if health verification fails'
+        )
+        booleanParam(
+            name: 'PORTAINER_INSECURE_TLS',
+            defaultValue: false,
+            description: 'Allow self-signed TLS certificate when calling Portainer HTTPS API (lab use only)'
+        )
+    }
+
+    environment {
+        APP_NAME                = '{{APP_NAME}}'
+        APP_DIR                 = '{{APP_DIR}}'
+        APP_VERSION             = '1.0.0'
+        HARBOR_HOST             = '{{HARBOR_HOST}}'
+        HARBOR_PROJECT          = '{{HARBOR_PROJECT}}'
+        HARBOR_CREDS_ID         = 'harbor-robot-push'
+        DOCKERFILE_PATH         = 'Dockerfile'
+        PORTAINER_URL           = 'http://platform-portainer:9000'
+        PORTAINER_ENDPOINT_ID   = '1'
+        PORTAINER_STACK_ID_DEV  = '1'
+        PORTAINER_STACK_ID_PROD = '2'
+        // Reachable via shared app-net from platform-jenkins; for remote Docker hosts use http://<SERVER_IP>:{{APP_PORT}}/health
+        DEV_HEALTH_URL          = 'http://app:{{CONTAINER_PORT}}/health'
+        PROD_HEALTH_URL         = 'http://app:{{CONTAINER_PORT}}/health'
+    }
+
+    stages {
+        stage('Initialize & Checkout') {
+            steps {
+                script {
+                    checkout scm
+
+                    def gitCommit = ''
+                    try {
+                        gitCommit = sh(script: 'git rev-parse --short=7 HEAD', returnStdout: true).trim()
+                    } catch (Exception e) {
+                        gitCommit = env.GIT_COMMIT ? env.GIT_COMMIT.take(7) : "b${env.BUILD_NUMBER}"
+                    }
+                    env.GIT_COMMIT_SHORT = gitCommit
+
+                    def branch = env.BRANCH_NAME ?: env.GIT_BRANCH ?: ''
+                    if (branch.startsWith('origin/')) {
+                        branch = branch.substring(7)
+                    }
+                    env.TARGET_BRANCH = branch
+
+                    env.RELEASE_TAG = "${env.APP_VERSION}-${env.BUILD_NUMBER}-${env.GIT_COMMIT_SHORT}"
+                    env.FULL_IMAGE_NAME = "${env.HARBOR_HOST}/${env.HARBOR_PROJECT}/${env.APP_NAME}:${env.RELEASE_TAG}"
+
+                    echo "=========================================================="
+                    echo "Application     : ${env.APP_NAME}"
+                    echo "Source Dir      : ${env.APP_DIR}"
+                    echo "Target Branch   : ${env.TARGET_BRANCH ?: 'unknown'}"
+                    echo "Git Commit SHA  : ${env.GIT_COMMIT_SHORT}"
+                    echo "Immutable Image : ${env.FULL_IMAGE_NAME}"
+                    echo "=========================================================="
+                }
+            }
+        }
+
+        stage('Lint & Unit Test') {
+            steps {
+                script {
+                    echo "Running lightweight quality gate (Lint + Unit Tests)..."
+                    sh """
+                        set -eu
+                        # Prefer a multi-stage Dockerfile 'test' target so DooD Jenkins agents never hit host bind-mount path issues.
+                        if grep -qiE '^FROM[[:space:]].+[[:space:]]+AS[[:space:]]+test([[:space:]]|\$)' "${env.APP_DIR}/${env.DOCKERFILE_PATH}"; then
+                            docker build \
+                                --target test \
+                                -f "${env.APP_DIR}/${env.DOCKERFILE_PATH}" \
+                                "${env.APP_DIR}"
+                        else
+                            cd "${env.APP_DIR}"
+                            if [ -f requirements.txt ] && command -v python3 >/dev/null 2>&1 && python3 -m pytest --version >/dev/null 2>&1; then
+                                python3 -m pytest -q
+                            elif [ -f package.json ] && command -v npm >/dev/null 2>&1; then
+                                [ -f package-lock.json ] && npm ci || npm install
+                                npm run lint --if-present
+                                npm test --if-present
+                            else
+                                echo "No Dockerfile 'test' stage or host test CLI detected; customize this stage or add 'AS test' to Dockerfile."
+                            fi
+                        fi
+                    """
+                }
+            }
+        }
+
+        stage('Build Docker Image') {
+            steps {
+                script {
+                    echo "Building multi-stage container image: ${env.FULL_IMAGE_NAME}"
+                    sh """
+                        set -eu
+                        docker build \
+                            --pull \
+                            -t "${env.FULL_IMAGE_NAME}" \
+                            -f "${env.APP_DIR}/${env.DOCKERFILE_PATH}" \
+                            "${env.APP_DIR}"
+                    """
+                }
+            }
+        }
+
+        stage('Security Scan (Optional Trivy)') {
+            when {
+                expression { params.ENABLE_TRIVY_SCAN }
+            }
+            steps {
+                script {
+                    echo "Running optional Trivy container image scan on ${env.FULL_IMAGE_NAME}..."
+                    sh """
+                        set -eu
+                        if command -v trivy >/dev/null 2>&1; then
+                            trivy image --severity HIGH,CRITICAL --exit-code 1 "${env.FULL_IMAGE_NAME}"
+                        else
+                            echo "ERROR: ENABLE_TRIVY_SCAN=true, but 'trivy' CLI is not installed on this Jenkins agent." >&2
+                            exit 1
+                        fi
+                    """
+                }
+            }
+        }
+
+        stage('Push Image to Harbor') {
+            steps {
+                script {
+                    withCredentials([usernamePassword(credentialsId: env.HARBOR_CREDS_ID, usernameVariable: 'HARBOR_USER', passwordVariable: 'HARBOR_PASS')]) {
+                        sh """
+                            set +x
+                            printf '%s' "\$HARBOR_PASS" | docker login "${env.HARBOR_HOST}" -u "\$HARBOR_USER" --password-stdin
+                            docker push "${env.FULL_IMAGE_NAME}"
+                            docker logout "${env.HARBOR_HOST}"
+                        """
+                    }
+
+                    String repoDigest = sh(
+                        script: "docker inspect --format='{{index .RepoDigests 0}}' '${env.FULL_IMAGE_NAME}' 2>/dev/null || true",
+                        returnStdout: true
+                    ).trim()
+
+                    env.DEPLOY_IMAGE_REF = repoDigest ?: env.FULL_IMAGE_NAME
+                    echo "Deployable Immutable Reference: ${env.DEPLOY_IMAGE_REF}"
+                }
+            }
+        }
+
+        stage('Deploy to DEV (Portainer CE API)') {
+            when {
+                expression {
+                    return params.DEPLOY_ENV == 'DEV' || (params.DEPLOY_ENV == 'AUTO' && env.TARGET_BRANCH == 'develop')
+                }
+            }
+            steps {
+                script {
+                    deployAndVerify(
+                        environment: 'DEV',
+                        stackId: env.PORTAINER_STACK_ID_DEV,
+                        credsId: 'portainer-api-key-dev',
+                        healthUrl: env.DEV_HEALTH_URL,
+                        imageRef: env.DEPLOY_IMAGE_REF
+                    )
+                }
+            }
+        }
+
+        stage('Deploy to PROD (Portainer CE API)') {
+            when {
+                expression {
+                    return params.DEPLOY_ENV == 'PROD' || (params.DEPLOY_ENV == 'AUTO' && (env.TARGET_BRANCH == 'main' || env.TARGET_BRANCH == 'master'))
+                }
+            }
+            steps {
+                script {
+                    input message: "Approve deployment of [${env.DEPLOY_IMAGE_REF}] to PROD?"
+                    deployAndVerify(
+                        environment: 'PROD',
+                        stackId: env.PORTAINER_STACK_ID_PROD,
+                        credsId: 'portainer-api-key-prod',
+                        healthUrl: env.PROD_HEALTH_URL,
+                        imageRef: env.DEPLOY_IMAGE_REF
+                    )
+                }
+            }
+        }
+    }
+
+    post {
+        always {
+            deleteDir()
+        }
+        success {
+            echo "SUCCESS: ${env.APP_NAME} (${env.RELEASE_TAG}) pipeline completed."
+        }
+        failure {
+            echo "FAILURE: ${env.APP_NAME} pipeline failed. Check build logs."
+        }
+    }
+}
+
+def deployAndVerify(Map cfg) {
+    String envName      = cfg.environment
+    String stackId      = cfg.stackId
+    String credsId      = cfg.credsId
+    String healthUrl    = cfg.healthUrl
+    String imageRef     = cfg.imageRef
+    String prevFile     = ".prev_image_ref_${envName.toLowerCase()}"
+    String insecureFlag = params.PORTAINER_INSECURE_TLS ? '--insecure' : ''
+
+    withCredentials([string(credentialsId: credsId, variable: 'PORTAINER_API_KEY')]) {
+        sh """
+            set -eu
+            bash ci/deploy-portainer-api.sh \
+                --portainer-url "${env.PORTAINER_URL}" \
+                --endpoint-id "${env.PORTAINER_ENDPOINT_ID}" \
+                --stack-id "${stackId}" \
+                --image-ref "${imageRef}" \
+                --save-prev-file "${prevFile}" \
+                ${insecureFlag}
+        """
+
+        int verifyStatus = sh(
+            script: "bash ci/verify-health.sh --url '${healthUrl}' --retries 12 --interval 5 ${insecureFlag}",
+            returnStatus: true
+        )
+
+        if (verifyStatus != 0) {
+            if (params.ENABLE_AUTO_ROLLBACK && fileExists(prevFile)) {
+                String prevImageRef = readFile(prevFile).trim()
+                if (prevImageRef) {
+                    echo "[ROLLBACK] Health verification failed for ${envName}. Rolling back to: ${prevImageRef}"
+                    sh """
+                        set -eu
+                        bash ci/deploy-portainer-api.sh \
+                            --portainer-url "${env.PORTAINER_URL}" \
+                            --endpoint-id "${env.PORTAINER_ENDPOINT_ID}" \
+                            --stack-id "${stackId}" \
+                            --image-ref "${prevImageRef}" \
+                            ${insecureFlag}
+                    """
+                }
+            }
+            error "Deployment verification failed for ${envName} at ${healthUrl}."
+        }
+    }
+}

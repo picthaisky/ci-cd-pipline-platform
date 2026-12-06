@@ -1,0 +1,13 @@
+.git/
+.gitignore
+.env
+.env.*
+stack.env
+.prev_image_ref*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+*.md

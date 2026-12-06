@@ -1,0 +1,31 @@
+# Version control & editor metadata
+.git/
+.gitignore
+.vscode/
+.idea/
+
+# Environment files
+.env
+.env.*
+stack.env
+stack.env.*
+.prev_image_ref*
+
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+# Note: Keep tests/ unignored if your Dockerfile uses an 'AS test' stage so docker build --target test can run them;
+# ensure your final runtime stage copies only production artifacts, never tests/.
+
+# Node.js
+node_modules/
+dist/
+build/
+
+# Documentation
+docs/
+*.md
