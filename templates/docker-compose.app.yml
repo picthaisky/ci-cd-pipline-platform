@@ -1,0 +1,40 @@
+# ==============================================================================
+# Foundational Application Stack (Portainer CE + Docker Compose)
+# Image reference is injected externally via IMAGE_REF (immutable tag/digest)
+# ==============================================================================
+
+services:
+  app:
+    image: ${IMAGE_REF:?IMAGE_REF is required}
+    restart: unless-stopped
+    security_opt:
+      - no-new-privileges:true
+    read_only: true
+    tmpfs:
+      - /tmp
+    environment:
+      APP_NAME: ${APP_NAME:-app}
+      APP_ENV: ${APP_ENV:-production}
+      APP_VERSION: ${APP_VERSION:-1.0.0}
+    ports:
+      - "${APP_PORT:-8000}:${CONTAINER_PORT:-8000}"
+    deploy:
+      resources:
+        limits:
+          cpus: "0.50"
+          memory: 256M
+        reservations:
+          cpus: "0.10"
+          memory: 64M
+    networks:
+      - app-net
+    healthcheck:
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:${CONTAINER_PORT:-8000}/health', timeout=3)\" || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+networks:
+  app-net:
+    external: true
