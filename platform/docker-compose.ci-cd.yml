@@ -1,13 +1,120 @@
 # ==============================================================================
 # Combined Foundational CI/CD Stack: Jenkins LTS + Harbor Registry
-# Intended for Portainer CE -> Stacks -> Repository:
+# Intended for One-Click Portainer CE -> Stacks -> Repository Deployment:
 #   Compose path: platform/docker-compose.ci-cd.yml
-#   Non-secret defaults: platform/stack.env
-#   Secrets: Portainer UI Environment variables (see platform/portainer-secrets.env.example)
-# Prerequisite on Docker host: run `sudo bash platform/harbor/prepare-harbor.sh` once.
+#   Environment template (in Git): platform/stack.env.example
+#   Local secrets (gitignored): copy to platform/stack.env and upload via Portainer "Load variables from .env file"
+# Includes automated `harbor-prepare` init-container (zero SSH host setup needed).
 # ==============================================================================
 
 services:
+  harbor-prepare:
+    image: goharbor/prepare:${HARBOR_VERSION:-v2.11.1}
+    container_name: harbor-prepare
+    restart: "no"
+    env_file:
+      - path: stack.env
+        required: false
+    environment:
+      HARBOR_HOSTNAME: ${HARBOR_HOSTNAME:-192.168.36.88}
+      HARBOR_HTTP_PORT: ${HARBOR_HTTP_PORT:-8082}
+      HARBOR_ADMIN_PASSWORD: ${HARBOR_ADMIN_PASSWORD:?Set HARBOR_ADMIN_PASSWORD in Portainer Environment variables}
+      HARBOR_DB_PASSWORD: ${HARBOR_DB_PASSWORD:?Set HARBOR_DB_PASSWORD in Portainer Environment variables}
+      HARBOR_REGISTRY_USER: ${HARBOR_REGISTRY_USER:-harbor_registry_user}
+      HARBOR_REGISTRY_PASSWORD: ${HARBOR_REGISTRY_PASSWORD:?Set HARBOR_REGISTRY_PASSWORD in Portainer Environment variables}
+      HARBOR_CSRF_KEY: ${HARBOR_CSRF_KEY:?Set HARBOR_CSRF_KEY (32 chars) in Portainer Environment variables}
+    volumes:
+      - harbor-secret-data:/data/secret
+      - harbor-config-core:/out/core
+      - harbor-config-registry:/out/registry
+      - harbor-config-registryctl:/out/registryctl
+      - harbor-config-jobservice:/out/jobservice
+      - harbor-config-nginx:/out/nginx
+      - harbor-config-portal:/out/portal
+      - harbor-trust-certs:/out/trust-certs
+      - harbor-core-data:/out/core-data
+      - harbor-registry-data:/out/registry-data
+      - harbor-job-logs:/out/job-logs
+    entrypoint: ["/bin/sh", "-ec"]
+    command:
+      - |
+        if [ "$${#HARBOR_CSRF_KEY}" -ne 32 ]; then
+          echo "ERROR: HARBOR_CSRF_KEY must be exactly 32 characters (current length: $${#HARBOR_CSRF_KEY})." >&2
+          exit 1
+        fi
+
+        mkdir -p /input /config /compose_location /hostfs/data /data/secret /data/ca_download /data/registry /data/job_logs
+
+        cat > /input/harbor.yml <<EOF
+        hostname: $${HARBOR_HOSTNAME}
+        http:
+          port: $${HARBOR_HTTP_PORT}
+        harbor_admin_password: $${HARBOR_ADMIN_PASSWORD}
+        database:
+          password: $${HARBOR_DB_PASSWORD}
+          max_idle_conns: 100
+          max_open_conns: 900
+          ssl_mode: disable
+        data_volume: /data
+        jobservice:
+          max_job_workers: 10
+          job_loggers:
+            - STD_OUTPUT
+            - FILE
+          logger_sweeper_duration: 1
+        notification:
+          webhook_job_max_retry: 3
+          webhook_job_http_client_timeout: 3
+        log:
+          level: info
+          local:
+            rotate_count: 50
+            rotate_size: 200M
+            location: /var/log/harbor
+        _version: 2.11.0
+        EOF
+
+        python3 /usr/src/app/main.py prepare --conf /input/harbor.yml
+
+        /usr/bin/htpasswd -bcB /config/registry/passwd "$${HARBOR_REGISTRY_USER}" "$${HARBOR_REGISTRY_PASSWORD}"
+
+        mkdir -p /out/core/certificates /out/core/ca /out/core-data/ca_download
+        cp -a /config/core/app.conf /out/core/app.conf
+        cp -a /config/core/certificates/. /out/core/certificates/ 2>/dev/null || true
+        cp -a /data/secret/core/private_key.pem /out/core/private_key.pem
+        cp -a /data/secret/keys/secretkey /out/core/key
+
+        cp -a /config/registry/config.yml /out/registry/config.yml
+        cp -a /config/registry/passwd /out/registry/passwd
+        cp -a /data/secret/registry/root.crt /out/registry/root.crt
+
+        cp -a /config/registryctl/config.yml /out/registryctl/config.yml
+        cp -a /config/jobservice/config.yml /out/jobservice/config.yml
+        cp -a /config/nginx/. /out/nginx/
+        sed -i 's|/etc/nginx/conf.d/|/etc/harbor-nginx/conf.d/|g' /out/nginx/nginx.conf
+        cp -a /config/portal/nginx.conf /out/portal/nginx.conf
+        cp -a /config/shared/trust-certificates/. /out/trust-certs/ 2>/dev/null || true
+
+        chown -R 10000:10000 \
+          /out/core \
+          /out/registry \
+          /out/registryctl \
+          /out/jobservice \
+          /out/nginx \
+          /out/portal \
+          /out/trust-certs \
+          /out/core-data \
+          /out/registry-data \
+          /out/job-logs
+        chmod -R a+rX /out/nginx /out/portal /out/trust-certs
+        chmod 600 /out/core/private_key.pem /out/core/key
+        echo "Harbor config & keys initialized successfully."
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10m"
+        max-file: "2"
+
   jenkins:
     build:
       context: ./jenkins
@@ -65,7 +172,10 @@ services:
     environment:
       POSTGRES_PASSWORD: ${HARBOR_DB_PASSWORD:?Set HARBOR_DB_PASSWORD in Portainer Environment variables}
     volumes:
-      - ${HARBOR_DATA_DIR:-/data/harbor}/database:/var/lib/postgresql/data:z
+      - harbor-db-data:/var/lib/postgresql/data
+    depends_on:
+      harbor-prepare:
+        condition: service_completed_successfully
     networks:
       - harbor
     logging:
@@ -85,7 +195,10 @@ services:
     container_name: harbor-redis
     restart: unless-stopped
     volumes:
-      - ${HARBOR_DATA_DIR:-/data/harbor}/redis:/var/lib/redis:z
+      - harbor-redis-data:/var/lib/redis
+    depends_on:
+      harbor-prepare:
+        condition: service_completed_successfully
     networks:
       - harbor
     logging:
@@ -104,10 +217,12 @@ services:
     container_name: harbor-registry
     restart: unless-stopped
     volumes:
-      - ${HARBOR_DATA_DIR:-/data/harbor}/registry:/storage:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/registry/:/etc/registry/:z
-      - ${HARBOR_DATA_DIR:-/data/harbor}/secret/registry/root.crt:/etc/registry/root.crt:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+      - harbor-registry-data:/storage
+      - harbor-config-registry:/etc/registry
+      - harbor-trust-certs:/harbor_cust_cert
+    depends_on:
+      harbor-prepare:
+        condition: service_completed_successfully
     networks:
       - harbor
     logging:
@@ -127,12 +242,15 @@ services:
       CORE_SECRET: ${HARBOR_CORE_SECRET:?Set HARBOR_CORE_SECRET in Portainer Environment variables}
       JOBSERVICE_SECRET: ${HARBOR_JOBSERVICE_SECRET:?Set HARBOR_JOBSERVICE_SECRET in Portainer Environment variables}
     volumes:
-      - ${HARBOR_DATA_DIR:-/data/harbor}/registry:/storage:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/registry/:/etc/registry/:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/registryctl/config.yml:/etc/registryctl/config.yml:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+      - harbor-registry-data:/storage
+      - harbor-config-registry:/etc/registry
+      - harbor-config-registryctl:/etc/registryctl
+      - harbor-trust-certs:/harbor_cust_cert
     depends_on:
-      - registry
+      harbor-prepare:
+        condition: service_completed_successfully
+      registry:
+        condition: service_started
     networks:
       - harbor
     logging:
@@ -151,7 +269,7 @@ services:
     environment:
       PORT: "8080"
       CONFIG_PATH: /etc/core/app.conf
-      EXT_ENDPOINT: ${HARBOR_EXT_ENDPOINT:-http://harbor.example.local:8082}
+      EXT_ENDPOINT: ${HARBOR_EXT_ENDPOINT:-http://192.168.36.88:8082}
       CORE_URL: http://core:8080
       CORE_LOCAL_URL: http://127.0.0.1:8080
       JOBSERVICE_URL: http://jobservice:8080
@@ -170,7 +288,7 @@ services:
       HARBOR_ADMIN_PASSWORD: ${HARBOR_ADMIN_PASSWORD:?Set HARBOR_ADMIN_PASSWORD in Portainer Environment variables}
       CORE_SECRET: ${HARBOR_CORE_SECRET:?Set HARBOR_CORE_SECRET in Portainer Environment variables}
       JOBSERVICE_SECRET: ${HARBOR_JOBSERVICE_SECRET:?Set HARBOR_JOBSERVICE_SECRET in Portainer Environment variables}
-      CSRF_KEY: ${HARBOR_CSRF_KEY:?Set HARBOR_CSRF_KEY in Portainer Environment variables}
+      CSRF_KEY: ${HARBOR_CSRF_KEY:?Set HARBOR_CSRF_KEY (32 chars) in Portainer Environment variables}
       REGISTRY_CREDENTIAL_USERNAME: ${HARBOR_REGISTRY_USER:-harbor_registry_user}
       REGISTRY_CREDENTIAL_PASSWORD: ${HARBOR_REGISTRY_PASSWORD:?Set HARBOR_REGISTRY_PASSWORD in Portainer Environment variables}
       REGISTRY_STORAGE_PROVIDER_NAME: filesystem
@@ -180,14 +298,12 @@ services:
       CHART_CACHE_DRIVER: redis
       PERMITTED_REGISTRY_TYPES_FOR_PROXY_CACHE: docker-hub,harbor,azure-acr,aws-ecr,google-gcr,quay,docker-registry,github-ghcr,jfrog-artifactory
     volumes:
-      - ${HARBOR_DATA_DIR:-/data/harbor}/ca_download/:/etc/core/ca/:z
-      - ${HARBOR_DATA_DIR:-/data/harbor}/:/data/:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/core/certificates/:/etc/core/certificates/:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/core/app.conf:/etc/core/app.conf:z
-      - ${HARBOR_DATA_DIR:-/data/harbor}/secret/core/private_key.pem:/etc/core/private_key.pem:z
-      - ${HARBOR_DATA_DIR:-/data/harbor}/secret/keys/secretkey:/etc/core/key:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+      - harbor-core-data:/data
+      - harbor-config-core:/etc/core
+      - harbor-trust-certs:/harbor_cust_cert
     depends_on:
+      harbor-prepare:
+        condition: service_completed_successfully
       postgresql:
         condition: service_healthy
       redis:
@@ -212,8 +328,14 @@ services:
     image: goharbor/harbor-portal:${HARBOR_VERSION:-v2.11.1}
     container_name: harbor-portal
     restart: unless-stopped
+    volumes:
+      - harbor-config-portal:/etc/harbor-portal:ro
+    command: ["nginx", "-c", "/etc/harbor-portal/nginx.conf", "-g", "daemon off;"]
     depends_on:
-      - core
+      harbor-prepare:
+        condition: service_completed_successfully
+      core:
+        condition: service_started
     networks:
       - harbor
     logging:
@@ -240,12 +362,16 @@ services:
       TOKEN_SERVICE_URL: http://core:8080/service/token
       LOG_LEVEL: info
     volumes:
-      - ${HARBOR_DATA_DIR:-/data/harbor}/job_logs:/var/log/jobs:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/jobservice/config.yml:/etc/jobservice/config.yml:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+      - harbor-job-logs:/var/log/jobs
+      - harbor-config-jobservice:/etc/jobservice
+      - harbor-trust-certs:/harbor_cust_cert
     depends_on:
-      - core
-      - redis
+      harbor-prepare:
+        condition: service_completed_successfully
+      core:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
     networks:
       - harbor
     logging:
@@ -263,14 +389,19 @@ services:
         required: false
     ports:
       - "${HARBOR_HTTP_PORT:-8082}:8080"
-      # Uncomment if HTTPS is enabled in harbor.yml before running prepare-harbor.sh:
+      # Uncomment if HTTPS is enabled in custom nginx config:
       # - "${HARBOR_HTTPS_PORT:-8443}:8443"
     volumes:
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/nginx:/etc/nginx:z
-      - ${HARBOR_CONFIG_DIR:-/opt/harbor/common/config}/shared/trust-certificates:/harbor_cust_cert:z
+      - harbor-config-nginx:/etc/harbor-nginx:ro
+      - harbor-trust-certs:/harbor_cust_cert
+    command: ["nginx", "-c", "/etc/harbor-nginx/nginx.conf", "-g", "daemon off;"]
     depends_on:
-      - portal
-      - core
+      harbor-prepare:
+        condition: service_completed_successfully
+      portal:
+        condition: service_started
+      core:
+        condition: service_healthy
     networks:
       - harbor
       - management-net
@@ -283,6 +414,32 @@ services:
 volumes:
   jenkins-home:
     name: jenkins-home
+  harbor-secret-data:
+    name: harbor-secret-data
+  harbor-db-data:
+    name: harbor-db-data
+  harbor-redis-data:
+    name: harbor-redis-data
+  harbor-registry-data:
+    name: harbor-registry-data
+  harbor-core-data:
+    name: harbor-core-data
+  harbor-job-logs:
+    name: harbor-job-logs
+  harbor-config-core:
+    name: harbor-config-core
+  harbor-config-registry:
+    name: harbor-config-registry
+  harbor-config-registryctl:
+    name: harbor-config-registryctl
+  harbor-config-jobservice:
+    name: harbor-config-jobservice
+  harbor-config-nginx:
+    name: harbor-config-nginx
+  harbor-config-portal:
+    name: harbor-config-portal
+  harbor-trust-certs:
+    name: harbor-trust-certs
 
 networks:
   harbor:

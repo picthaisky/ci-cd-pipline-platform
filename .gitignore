@@ -4,7 +4,6 @@
 !.env.example
 stack.env
 !stack.env.example
-!platform/stack.env
 .prev_image_ref
 
 # Python
